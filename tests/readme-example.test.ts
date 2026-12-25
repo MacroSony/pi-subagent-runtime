@@ -8,7 +8,8 @@ import { PI_SUBPROCESS_READONLY_BACKEND_ID } from "../src/backends/subprocess/in
 import { createExecutionRuntime } from "../src/index.ts";
 import { createFixturePiRuntime } from "./helpers/fixture-pi-runtime.ts";
 
-const README = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+const README = readFileSync(new URL("../README.md", import.meta.url), "utf8")
+  .replaceAll("\r\n", "\n");
 
 test("README API overview prepares a plan with the real RPC backend, offline", async () => {
   const block = /## API overview[\s\S]*?```ts\n([\s\S]*?)```/.exec(README)?.[1];
