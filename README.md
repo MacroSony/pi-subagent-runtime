@@ -87,26 +87,33 @@ not type-branded by the runtime's development Pi version.
 ## API overview
 
 Preparation is two-phase because some exact Pi prompt inputs are available only
-inside the backend's prompt lifecycle:
+inside the backend's prompt lifecycle. In this example the host supplies
+`modelRegistry` (for example `ctx.modelRegistry` in a Pi extension), an absolute
+`workspaceRoot`, and the two `compileOwned*` functions:
 
 ```ts
 import { createExecutionRuntime } from "@zihanw/pi-subagent-runtime";
-import { PiRpcBackend } from "@zihanw/pi-subagent-runtime/backends/rpc";
+import {
+  PI_RPC_READONLY_BACKEND_ID,
+  PiRpcBackend,
+} from "@zihanw/pi-subagent-runtime/backends/rpc";
 
 const runtime = createExecutionRuntime();
-runtime.registerBackend(new PiRpcBackend());
+runtime.registerBackend(new PiRpcBackend({ modelRegistry, cwd: workspaceRoot }));
 const preparationController = new AbortController();
 
 const prepared = await runtime.prepare({
-  backendId: "pi-rpc",
+  backendId: PI_RPC_READONLY_BACKEND_ID, // "pi-rpc-readonly"
   signal: preparationController.signal,
   intent: {
     model: { provider: "example", id: "review-model" },
+    thinkingLevel: "medium", // required; the model must support it
     requestedTools: ["read", "grep", "find", "ls"],
     access: {
       level: "read-only",
       executionBoundary: "shared-user",
       workspaces: [{ handle: "workspace", mode: "read-only" }],
+      workingDirectory: { workspaceHandle: "workspace", path: "." },
       network: "allow",
     },
     limits: { timeoutMs: { value: 60_000, enforcement: "best-effort" } },
@@ -124,6 +131,9 @@ const prepared = await runtime.prepare({
 const run = runtime.execute(prepared);
 const result = await run.result;
 ```
+
+If the registry does not expose its `ModelRuntime`, pass `modelRuntime` in the
+backend options as well; construction fails otherwise.
 
 The API is experimental and may change before v0.1.0. Its important invariants
 are:
@@ -183,6 +193,19 @@ process backends. Unsupported backends reject the intent before provider transpo
 
 ## Built-in backends
 
+There is no default backend and no fallback: the host registers each backend it
+wants and names one in every `prepare()` call.
+
+| Backend ID | Class (entry point) | Use |
+| --- | --- | --- |
+| `pi-subprocess-readonly` | `PiSubprocessBackend` (`backends/subprocess`) | Read-only run in a fresh Pi process |
+| `pi-rpc-readonly` | `PiRpcBackend` (`backends/rpc`) | Same scope, over Pi's RPC protocol |
+| `pi-inprocess` | `PiInProcessBackend` (`backends/inprocess`) | Runs in the host process: host-registered providers, continuation |
+| `pi-bwrap-write` | `PiBubblewrapWriteBackend` (`backends/bubblewrap`) | Optional, Linux: sandboxed direct workspace edits |
+| `pi-bwrap-propose-write` | `PiBubblewrapBackend` (`backends/bubblewrap`) | Experimental, Linux: sandboxed edits to a copy, applied only on request |
+
+### Process backends
+
 The first backend, available at
 `@zihanw/pi-subagent-runtime/backends/subprocess`, adapts Pi Forge's hybrid
 implementation: Pi-SDK-backed preparation behind a provider gate, followed by
@@ -206,6 +229,26 @@ bounded TERM-to-KILL process termination when the run does not settle.
 Both initial process backends report a shared-user boundary unless a separate
 sandbox implementation launches the entire process under stronger
 enforcement.
+
+### In-process backend
+
+`PiInProcessBackend` takes the same `modelRegistry`, `cwd`, and optional
+`modelRuntime`. It executes the prepared `AgentSession` itself, so providers
+registered only in the host's model runtime work without being loaded in a child
+process. It accepts `read-only` or `workspace-write` access; `bash` also needs
+`workspace-write` and `allowProcess: true`. The tool allowlist is its only
+restriction: it has no process or OS isolation. Use `pi-bwrap-write` when writes
+need a sandbox.
+
+### Custom providers and `onPayload`
+
+All built-in backends prepare through a Pi session and hold its provider request
+until approval. That hold runs inside Pi's `onPayload` stream option. A custom
+`streamSimple` provider must therefore await `options.onPayload` before sending,
+let its errors stop the request, and use any payload it returns. Pi's built-in
+APIs already await it. A provider that skips it is **not gated**: preparation
+alone can send a request, before approval and even if the plan is then discarded.
+The runtime does not detect this.
 
 ## Bubblewrap write-through writer
 
