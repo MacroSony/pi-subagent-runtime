@@ -550,6 +550,9 @@ function isTriggerMessage(message: AgentMessage): boolean {
  * preparation has been stopped. The Pi event runner catches extension-hook
  * errors, so the before_provider_request gate alone cannot guarantee a stopped
  * preparation never reaches the provider.
+ *
+ * This relies on the provider awaiting onPayload before it sends, as Pi's
+ * built-in APIs do. A custom provider that never calls onPayload is not gated.
  */
 function transportGatedRuntime(
   modelRuntime: ModelRuntime,
@@ -558,17 +561,33 @@ function transportGatedRuntime(
   return new Proxy(modelRuntime, {
     get(target, property) {
       if (property === "streamSimple") {
-        return (...args: unknown[]) => {
+        const assertRunning = () => {
           if (isStopped()) {
             throw new Error(
               "Pi preparation was stopped before provider transport.",
             );
           }
-          const streamSimple = Reflect.get(target, property, target) as (
-            ...streamArgs: unknown[]
-          ) => unknown;
-          return streamSimple.apply(target, args);
         };
+        const streamSimple: ModelRuntime["streamSimple"] = (
+          model,
+          context,
+          options,
+        ) => {
+          assertRunning();
+          return target.streamSimple(model, context, {
+            ...options,
+            // A call that is already parked in the provider gate passed the
+            // check above. Once the gate is rejected Pi returns the payload
+            // as if nothing happened, so check again on the way out: an error
+            // thrown here reaches the provider instead of the event runner.
+            onPayload: async (payload, payloadModel) => {
+              const next = await options?.onPayload?.(payload, payloadModel);
+              assertRunning();
+              return next;
+            },
+          });
+        };
+        return streamSimple;
       }
       const value = Reflect.get(target, property, target);
       return typeof value === "function" ? value.bind(target) : value;

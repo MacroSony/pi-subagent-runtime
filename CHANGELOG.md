@@ -9,6 +9,9 @@ All notable changes to this project will be documented in this file.
 - Cancel the 3 s stop/terminate grace timers once cleanup settles, so a finished
   host process is no longer kept alive for about 3 s. Timeout behavior for
   providers that ignore abort is unchanged.
+- A provider call parked before approval now gets an error from `onPayload` when
+  its preparation is discarded or disposed. Previously Pi swallowed the gate
+  rejection and the call continued, leaving only the abort signal to stop it.
 
 ## [0.1.0-beta.5] - 2026-10-03
 
