@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -9,8 +10,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type {
   ExecutionIntent,
   PreparedConversation,
@@ -22,6 +24,10 @@ import {
   PiBubblewrapWriteBackend,
   findBubblewrapExecutable,
 } from "../src/backends/bubblewrap/index.ts";
+import {
+  PI_INPROCESS_BACKEND_ID,
+  PiInProcessBackend,
+} from "../src/backends/inprocess/index.ts";
 import { runBackendConformance } from "../src/testing/index.ts";
 import { createFixturePiRuntime } from "./helpers/fixture-pi-runtime.ts";
 
@@ -261,6 +267,218 @@ test(
     }
   },
 );
+
+test(
+  "Bubblewrap write-through verifies its executable once, on first preflight and not for in-process runs",
+  { skip: process.platform !== "linux" || !GIT_AVAILABLE },
+  async () => {
+    const workspace = createGitWorkspace();
+    const bin = mkdtempSync(join(tmpdir(), "pi-subagent-runtime-bwrap-lazy-"));
+    const launcher = createFakeBwrap(join(bin, "good"), "bubblewrap 0.0.0");
+    const { faux, modelRegistry, modelRuntime } = await createFixturePiRuntime({
+      provider: PROVIDER,
+      api: API,
+      modelId: MODEL_ID,
+    });
+    faux.setResponses([() => fauxAssistantMessage("In-process complete.")]);
+    const writeBackend = new PiBubblewrapWriteBackend({
+      modelRegistry,
+      modelRuntime,
+      cwd: workspace,
+      workspaceRoots: { project: workspace },
+      bwrapPath: launcher.path,
+    });
+    const inProcessBackend = new PiInProcessBackend({
+      modelRegistry,
+      cwd: workspace,
+    });
+    const runtime = createExecutionRuntime();
+    runtime.registerBackend(writeBackend);
+    runtime.registerBackend(inProcessBackend);
+    try {
+      const intent = fixtureIntent();
+      const prepared = await runtime.prepare({
+        backendId: PI_INPROCESS_BACKEND_ID,
+        intent: {
+          ...intent,
+          access: { ...intent.access, executionBoundary: "shared-user" },
+        },
+        compile: async () => fixtureConversation(),
+      });
+      const result = await runtime.execute(prepared).result;
+      assert.equal(result.status, "completed");
+      assert.deepEqual(launcher.calls(), []);
+
+      assert.equal(writeBackend.preflight(preflightInput()).status, "accepted");
+      assert.equal(writeBackend.preflight(preflightInput()).status, "accepted");
+      assert.deepEqual(launcher.calls(), ["--version"]);
+    } finally {
+      await runtime.dispose();
+      await writeBackend.dispose();
+      await inProcessBackend.dispose();
+      modelRegistry.unregisterProvider(PROVIDER);
+      rmSync(workspace, { recursive: true, force: true });
+      rmSync(bin, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "Bubblewrap write-through keeps the PATH selection made at construction",
+  { skip: process.platform !== "linux" || !GIT_AVAILABLE },
+  async () => {
+    const workspace = createGitWorkspace();
+    const bin = mkdtempSync(join(tmpdir(), "pi-subagent-runtime-bwrap-lazy-"));
+    const selected = createFakeBwrap(join(bin, "selected"), "bubblewrap 0.0.0");
+    const drifted = createFakeBwrap(join(bin, "drifted"), "bubblewrap 0.0.0");
+    const previousPath = process.env.PATH;
+    const { modelRegistry, modelRuntime } = await createFixturePiRuntime({
+      provider: PROVIDER,
+      api: API,
+      modelId: MODEL_ID,
+    });
+    const options = {
+      modelRegistry,
+      modelRuntime,
+      cwd: workspace,
+      workspaceRoots: { project: workspace },
+      invocationFactory: () => conformanceInvocation(),
+    };
+    const runtime = createExecutionRuntime();
+    let backend: PiBubblewrapWriteBackend | undefined;
+    let absentBackend: PiBubblewrapWriteBackend | undefined;
+    try {
+      process.env.PATH = join(bin, "selected");
+      backend = new PiBubblewrapWriteBackend(options);
+      process.env.PATH = join(bin, "empty");
+      absentBackend = new PiBubblewrapWriteBackend(options);
+      process.env.PATH = [join(bin, "drifted"), previousPath].join(delimiter);
+
+      // Nothing was selectable at construction, so a later PATH cannot supply it.
+      assertBwrapRejected(absentBackend.preflight(preflightInput()));
+
+      runtime.registerBackend(backend);
+      const prepared = await runtime.prepare({
+        backendId: PI_BUBBLEWRAP_WRITE_BACKEND_ID,
+        intent: fixtureIntent(),
+        compile: async () => fixtureConversation(),
+      });
+      // The fake launcher exits without a report; only the spawned path matters.
+      const result = await runtime.execute(prepared).result;
+      assert.equal(result.status, "failed");
+      const calls = selected.calls();
+      assert.equal(calls.length, 2);
+      assert.equal(calls[0], "--version");
+      assert.notEqual(calls[1], "--version");
+      assert.deepEqual(drifted.calls(), []);
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      await runtime.dispose();
+      await backend?.dispose();
+      await absentBackend?.dispose();
+      modelRegistry.unregisterProvider(PROVIDER);
+      rmSync(workspace, { recursive: true, force: true });
+      rmSync(bin, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "Bubblewrap write-through still refuses an unverified executable at preflight and start",
+  { skip: process.platform !== "linux" || !GIT_AVAILABLE },
+  async () => {
+    const workspace = createGitWorkspace();
+    const bin = mkdtempSync(join(tmpdir(), "pi-subagent-runtime-bwrap-lazy-"));
+    const good = createFakeBwrap(join(bin, "good"), "bubblewrap 0.0.0");
+    const impostor = createFakeBwrap(join(bin, "impostor"), "not the launcher");
+    const { modelRegistry, modelRuntime } = await createFixturePiRuntime({
+      provider: PROVIDER,
+      api: API,
+      modelId: MODEL_ID,
+    });
+    const createBackend = (bwrapPath: string) =>
+      new PiBubblewrapWriteBackend({
+        modelRegistry,
+        modelRuntime,
+        cwd: workspace,
+        workspaceRoots: { project: workspace },
+        bwrapPath,
+        invocationFactory: () => conformanceInvocation(),
+      });
+    const goodBackend = createBackend(good.path);
+    const impostorBackend = createBackend(impostor.path);
+    const unprobedBackend = createBackend(impostor.path);
+    const missingBackend = createBackend(join(bin, "missing-bwrap"));
+    const runtime = createExecutionRuntime();
+    try {
+      assertBwrapRejected(missingBackend.preflight(preflightInput()));
+      assertBwrapRejected(impostorBackend.preflight(preflightInput()));
+      assertBwrapRejected(impostorBackend.preflight(preflightInput()));
+      assert.deepEqual(impostor.calls(), ["--version"]);
+
+      // Borrow another instance's acceptance so start is the first check made
+      // by unprobedBackend; it must verify rather than trust the candidate path.
+      runtime.registerBackend({
+        descriptor: goodBackend.descriptor,
+        preflight: (input) => goodBackend.preflight(input),
+        prepare: (input, context) => unprobedBackend.prepare(input, context),
+        start: (input, context) => unprobedBackend.start(input, context),
+        discard: (preparation) => unprobedBackend.discard(preparation),
+      });
+      const prepared = await runtime.prepare({
+        backendId: PI_BUBBLEWRAP_WRITE_BACKEND_ID,
+        intent: fixtureIntent(),
+        compile: async () => fixtureConversation(),
+      });
+      const result = await runtime.execute(prepared).result;
+      assert.equal(result.status, "failed");
+      if (result.status === "failed") {
+        assert.match(result.error.message, /executable disappeared after preflight/);
+      }
+      assert.deepEqual(impostor.calls(), ["--version", "--version"]);
+    } finally {
+      await runtime.dispose();
+      await Promise.all(
+        [goodBackend, impostorBackend, unprobedBackend, missingBackend].map(
+          (backend) => backend.dispose(),
+        ),
+      );
+      modelRegistry.unregisterProvider(PROVIDER);
+      rmSync(workspace, { recursive: true, force: true });
+      rmSync(bin, { recursive: true, force: true });
+    }
+  },
+);
+
+function assertBwrapRejected(
+  result: ReturnType<PiBubblewrapWriteBackend["preflight"]>,
+): void {
+  assert.equal(result.status, "rejected");
+  assert.ok(
+    result.diagnostics.some((item) => item.code === "pi-bwrap-write.bwrap"),
+  );
+}
+
+/** Fake launcher that records the first argument of every invocation. */
+function createFakeBwrap(
+  directory: string,
+  versionOutput: string,
+): { path: string; calls: () => string[] } {
+  mkdirSync(directory, { recursive: true });
+  const path = join(directory, "bwrap");
+  const log = join(directory, "calls.log");
+  writeFileSync(
+    path,
+    `#!/bin/sh\nprintf '%s\\n' "$1" >> '${log}'\necho '${versionOutput}'\n`,
+    { encoding: "utf8", mode: 0o755 },
+  );
+  return {
+    path,
+    calls: () =>
+      existsSync(log) ? readFileSync(log, "utf8").trimEnd().split("\n") : [],
+  };
+}
 
 function conformanceInvocation() {
   return {

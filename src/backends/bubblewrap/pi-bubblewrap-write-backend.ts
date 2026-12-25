@@ -158,7 +158,10 @@ export class PiBubblewrapWriteBackend implements ExecutionBackend {
   readonly #preparations: SdkPreparationGate;
   readonly #cwd: string;
   readonly #workspaceRoots: Readonly<Record<string, string>>;
-  readonly #bwrapPath: string | undefined;
+  /** Selected at construction so later PATH or cwd changes cannot redirect it. */
+  readonly #bwrapCandidatePath: string | undefined;
+  /** Cached verification verdict; undefined until the first preflight. */
+  #bwrapVerified: boolean | undefined;
   readonly #allowNonGitWorkspace: boolean;
   readonly #runtimeReadOnlyPaths: readonly string[];
   readonly #now: () => Date;
@@ -183,11 +186,7 @@ export class PiBubblewrapWriteBackend implements ExecutionBackend {
     });
     this.#cwd = options.cwd;
     this.#workspaceRoots = { ...options.workspaceRoots };
-    const bwrapPath = findBubblewrapExecutable(options.bwrapPath);
-    this.#bwrapPath =
-      bwrapPath && verifyBubblewrapExecutable(bwrapPath)
-        ? bwrapPath
-        : undefined;
+    this.#bwrapCandidatePath = findBubblewrapExecutable(options.bwrapPath);
     this.#allowNonGitWorkspace = options.allowNonGitWorkspace ?? false;
     this.#now = options.now ?? (() => new Date());
     this.#idFactory =
@@ -205,13 +204,14 @@ export class PiBubblewrapWriteBackend implements ExecutionBackend {
   }
 
   preflight(input: BackendPreflightInput): BackendPreflightResult {
+    const bwrapPath = this.#verifiedBwrapPath();
     const { diagnostics, model } = evaluateBubblewrapWriteIntent(
       input.intent,
       this.#modelRegistry,
       {
         cwd: this.#cwd,
         workspaceRoots: this.#workspaceRoots,
-        ...(this.#bwrapPath ? { bwrapPath: this.#bwrapPath } : {}),
+        ...(bwrapPath ? { bwrapPath } : {}),
         allowNonGitWorkspace: this.#allowNonGitWorkspace,
       },
       "pi-bwrap-write",
@@ -268,7 +268,8 @@ export class PiBubblewrapWriteBackend implements ExecutionBackend {
       );
     }
     const workspaceRoot = realpathSync(configuredWorkspace);
-    if (!this.#bwrapPath) {
+    const bwrapPath = this.#verifiedBwrapPath();
+    if (!bwrapPath) {
       throw new Error("Pi Bubblewrap executable disappeared after preflight.");
     }
     const gitMetadataPath = protectedGitMetadataPath(workspaceRoot);
@@ -342,7 +343,7 @@ export class PiBubblewrapWriteBackend implements ExecutionBackend {
         ...(gitMetadataPath ? { gitMetadataPath } : {}),
         env: childEnv,
       });
-      child = spawn(this.#bwrapPath, bwrapArgs, {
+      child = spawn(bwrapPath, bwrapArgs, {
         cwd: this.#cwd,
         shell: false,
         stdio: ["ignore", "pipe", "pipe", "pipe"],
@@ -405,6 +406,16 @@ export class PiBubblewrapWriteBackend implements ExecutionBackend {
     );
     this.#active.clear();
     this.#reports.clear();
+  }
+
+  /**
+   * Verification spawns a synchronous `bwrap --version`, so hosts that register
+   * this backend without using it should not pay for it at construction.
+   */
+  #verifiedBwrapPath(): string | undefined {
+    if (!this.#bwrapCandidatePath) return undefined;
+    this.#bwrapVerified ??= verifyBubblewrapExecutable(this.#bwrapCandidatePath);
+    return this.#bwrapVerified ? this.#bwrapCandidatePath : undefined;
   }
 
   async #terminateRun(
