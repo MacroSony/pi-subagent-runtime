@@ -565,10 +565,18 @@ export class PiInProcessBackend implements ExecutionBackend {
     // Bounded escalation: a non-cooperative provider stream or tool can ignore
     // the abort signal, and neither cancel() nor dispose() may hang on it.
     active.termination ??= (async () => {
-      await Promise.race([
-        active.session.abort().catch(() => undefined),
-        new Promise<void>((resolve) => setTimeout(resolve, TERMINATE_GRACE_MS)),
-      ]);
+      let grace: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          active.session.abort().catch(() => undefined),
+          new Promise<void>((resolve) => {
+            grace = setTimeout(resolve, TERMINATE_GRACE_MS);
+          }),
+        ]);
+      } finally {
+        // A leftover grace timer would keep an otherwise finished host alive.
+        clearTimeout(grace);
+      }
       // The provider did not cooperate within the grace period; release the
       // result promise so the run can still settle as terminated.
       active.forceSettle.resolve();

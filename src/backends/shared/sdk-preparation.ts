@@ -294,10 +294,18 @@ export class SdkPreparationGate {
       );
       // A resumed (in-process) execution may be stuck on a non-cooperative
       // provider even after abort and transport-stop; never hang cleanup on it.
-      await Promise.race([
-        primed.execution.catch(() => undefined),
-        new Promise<void>((resolve) => setTimeout(resolve, STOP_GRACE_MS)),
-      ]);
+      let grace: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          primed.execution.catch(() => undefined),
+          new Promise<void>((resolve) => {
+            grace = setTimeout(resolve, STOP_GRACE_MS);
+          }),
+        ]);
+      } finally {
+        // A leftover grace timer would keep an otherwise finished host alive.
+        clearTimeout(grace);
+      }
 
       // Try both independent cleanup operations. If either fails, the
       // preparation remains owned and a later stop() can retry both safely.

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- Cancel the 3 s stop/terminate grace timers once cleanup settles, so a finished
+  host process is no longer kept alive for about 3 s. Timeout behavior for
+  providers that ignore abort is unchanged.
+
 ## [0.1.0-beta.5] - 2026-10-03
 
 ### Fixed
