@@ -411,8 +411,9 @@ class ExecutionRuntimeImpl implements ExecutionRuntime {
             conversationDiagnostics,
           );
         }
-        compiledRuntime = structuredClone(runtime);
-        compiledConversation = structuredClone(conversation);
+        // cloneCanonical already detached both values from their authors.
+        compiledRuntime = runtime;
+        compiledConversation = conversation;
         return structuredClone(conversation);
       };
 
@@ -498,10 +499,10 @@ class ExecutionRuntimeImpl implements ExecutionRuntime {
         preparedRunId,
         backendId: entry.descriptor.id,
         preflightId: preflight.preflightId,
-        intent: structuredClone(intent),
-        preflight: structuredClone(preflight),
-        promptRuntime: structuredClone(compiledRuntime),
-        conversation: structuredClone(compiledConversation),
+        intent,
+        preflight,
+        promptRuntime: compiledRuntime,
+        conversation: compiledConversation,
         effectiveTools,
         conversationFingerprint: conversationFingerprint(
           compiledConversation,
@@ -513,7 +514,9 @@ class ExecutionRuntimeImpl implements ExecutionRuntime {
           planWithoutExecutionFingerprint,
         ),
       };
-      const planDiagnostics = validateSealedPlanSnapshot(plan);
+      // Validate the exact private copy kept across the approval gap.
+      const frozenPlan = deepFreeze(structuredClone(plan));
+      const planDiagnostics = validateSealedPlanSnapshot(frozenPlan);
       if (hasErrors(planDiagnostics)) {
         throw runtimeError(
           "preparation.seal-invalid",
@@ -522,7 +525,6 @@ class ExecutionRuntimeImpl implements ExecutionRuntime {
         );
       }
 
-      const frozenPlan = deepFreeze(structuredClone(plan));
       let handle!: PreparedRunHandle;
       handle = new PreparedRunHandle(
         frozenPlan,
@@ -594,14 +596,8 @@ class ExecutionRuntimeImpl implements ExecutionRuntime {
         `Prepared handle cannot execute from state ${record.state}.`,
       );
     }
-    const diagnostics = validateSealedPlanSnapshot(record.plan);
-    if (hasErrors(diagnostics)) {
-      throw runtimeError(
-        "execution.plan-invalid",
-        "Prepared plan failed validation before execution.",
-        diagnostics,
-      );
-    }
+    // The sealed plan is private and frozen; snapshot() and start() get copies.
+    // Only the backend-owned preparation can have drifted since approval.
     if (
       !canonicalValuesEqual(
         record.preparation.runtime,

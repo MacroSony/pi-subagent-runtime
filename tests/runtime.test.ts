@@ -184,6 +184,43 @@ test("backend-assisted preparation seals an inspectable one-shot plan", async ()
   await runtime.dispose();
 });
 
+test("compiler output and snapshots cannot change the plan passed to start", async () => {
+  const runtime = deterministicRuntime();
+  const backend = new DeterministicFakeBackend();
+  runtime.registerBackend(backend);
+  const original = fakePreparedConversation();
+  const prepared = await runtime.prepare(request(backend, {
+    compile: async () => original,
+  }));
+  const expected = prepared.snapshot();
+  original.systemPrompt = "changed by compiler";
+  Object.assign(prepared.snapshot().conversation.messages[0]!.content[0]!, {
+    text: "changed by caller",
+  });
+  assert.equal((await runtime.execute(prepared).result).status, "completed");
+  assert.deepEqual(backend.startCalls[0], expected);
+  await runtime.dispose();
+});
+
+test("execute still rejects nested drift in a shallow-frozen backend preparation", async () => {
+  const runtime = deterministicRuntime();
+  const backend = new DeterministicFakeBackend();
+  const prepare = backend.prepare.bind(backend);
+  let kept!: ReturnType<typeof fakePreparedConversation>;
+  backend.prepare = async (input, context) => {
+    const preparation = await prepare(input, context);
+    kept = structuredClone(preparation.conversation);
+    return { ...preparation, conversation: Object.freeze(kept) };
+  };
+  runtime.registerBackend(backend);
+  const prepared = await runtime.prepare(request(backend));
+  Object.assign(kept.messages[0]!.content[0]!, { text: "changed by backend" });
+  assert.throws(() => runtime.execute(prepared), runtimeError("execution.preparation-mismatch"));
+  assert.equal(backend.startCalls.length, 0);
+  await prepared.discard();
+  await runtime.dispose();
+});
+
 test("prepare rejects an already-aborted caller signal before preflight", async () => {
   const runtime = deterministicRuntime();
   const backend = new DeterministicFakeBackend();

@@ -4,7 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Changed
+
+- Validate the private frozen plan once at preparation, avoiding duplicate
+  copies and validation on long continuations. Execution still checks that the
+  backend preparation matches the sealed plan.
+- `pi-bwrap-write` still selects its executable at construction, but only runs
+  `bwrap --version` on first use and caches the result for that instance.
+
 ### Fixed
+
+- Correct the RPC example and document the approval requirements for custom
+  providers.
 
 - Cancel the 3 s stop/terminate grace timers once cleanup settles, so a finished
   host process is no longer kept alive for about 3 s. Timeout behavior for
