@@ -16,6 +16,9 @@ import {
   PiRpcBackend,
 } from "../src/backends/rpc/pi-rpc-backend.ts";
 import { runBackendConformance } from "../src/testing/index.ts";
+import { isolateTempDirectory } from "./helpers/isolated-temp.ts";
+
+isolateTempDirectory();
 
 const PROVIDER = "pi-subagent-runtime-rpc-fixture";
 const MODEL_ID = "fixture-model";

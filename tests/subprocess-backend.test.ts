@@ -24,6 +24,9 @@ import { createSubprocessBridge } from "../src/backends/subprocess/subprocess-br
 import { MAX_SUBPROCESS_REPORT_STRING_BYTES } from "../src/backends/subprocess/subprocess-report.ts";
 import { modelRuntimeFromRegistry } from "../src/backends/shared/pi-model-runtime.ts";
 import { runBackendConformance } from "../src/testing/index.ts";
+import { isolateTempDirectory } from "./helpers/isolated-temp.ts";
+
+isolateTempDirectory();
 
 const PROVIDER = "pi-subagent-runtime-subprocess-fixture";
 const MODEL_ID = "fixture-model";
