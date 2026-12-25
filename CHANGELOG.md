@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## [0.1.0-beta.6] - 2026-12-24
+
 ### Changed
 
 - Validate the private frozen plan once at preparation, avoiding duplicate

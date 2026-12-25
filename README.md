@@ -4,7 +4,7 @@
 
 **Status:** Experimental prerelease. The API may change before v0.1.0.
 
-**Tested hosts:** Pi 0.87.0 and Pi 1.0.x (development SDK 1.0.2), Node.js 22.19+. Pi SDK peers stay unrestricted (`*`); other host versions are not verified. The Bubblewrap backends require Linux with `bwrap`.
+**Tested hosts:** Pi 0.87.0, Pi 1.0.x (development SDK 1.0.2) and Pi 1.11.0, Node.js 22.19+. Pi SDK peers stay unrestricted (`*`); other host versions are not verified. The Bubblewrap backends require Linux with `bwrap`.
 
 Pi Subagent Runtime lets another extension or application execute an exact,
 caller-compiled Pi conversation through an explicitly selected backend.
@@ -72,7 +72,7 @@ Hosts and separately versioned backends may provide those features.
 Install the current prerelease by its exact version in production integrations:
 
 ```sh
-npm install @zihanw/pi-subagent-runtime@0.1.0-beta.5
+npm install @zihanw/pi-subagent-runtime@0.1.0-beta.6
 ```
 
 The portable `core`, `runtime`, and `testing` entry points contain no Pi SDK
